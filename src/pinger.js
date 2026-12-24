@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import Pinger from "./lib/Pinger.js";
 import Storage from "./lib/Storage.js";
+import SqliteQueueStore from "./lib/queue/SqliteQueueStore.js";
 import {d, info, error} from "./lib/helpers.js";
 
 /**
@@ -17,7 +18,10 @@ const testsByFile = new Map();
 const storage = new Storage();
 await storage.init$();
 
-const app = new Pinger(storage);
+const queueStore = new SqliteQueueStore(storage.getDb());
+await queueStore.init$();
+
+const app = new Pinger(storage, queueStore);
 
 /**
  * Loads or reloads a specific test file.
@@ -71,25 +75,67 @@ app.start();
 
 // Monitor tests directory for changes
 let reloadTimeout;
-fs.watch(testsDir, (eventType, filename) => {
-    if (!filename || filename.endsWith('.js')) {
-        clearTimeout(reloadTimeout);
-        reloadTimeout = setTimeout(async () => {
-            if (filename) {
-                info(`Test file change detected: ${filename} (${eventType}). Reloading...`);
-                await loadTestFile(filename);
-            } else {
-                info(`Changes detected in tests directory. Reloading all tests...`);
-                await loadAllTests();
-            }
-            updateAppTests();
-        }, 200);
+const watcher = fs.existsSync(testsDir)
+    ? fs.watch(testsDir, (eventType, filename) => {
+        if (!filename || filename.endsWith('.js')) {
+            clearTimeout(reloadTimeout);
+            reloadTimeout = setTimeout(async () => {
+                if (filename) {
+                    info(`Test file change detected: ${filename} (${eventType}). Reloading...`);
+                    await loadTestFile(filename);
+                } else {
+                    info(`Changes detected in tests directory. Reloading all tests...`);
+                    await loadAllTests();
+                }
+                updateAppTests();
+            }, 200);
+        }
+    })
+    : null;
+
+if (watcher) {
+    watcher.on('error', (err) => {
+        error(`Tests directory watcher error: ${err.message}`);
+    });
+}
+
+let isShuttingDown = false;
+let pendingExitCode = 0;
+async function shutdown(signal, exitCode = 0) {
+    if (exitCode !== 0) {
+        pendingExitCode = exitCode;
     }
-});
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+
+    clearTimeout(reloadTimeout);
+    if (watcher) {
+        watcher.close();
+    }
+
+    info(`Received ${signal}. Shutting down...`);
+    try {
+        await app.cleanup();
+    } catch (err) {
+        error(`Error during shutdown cleanup: ${err.message}`);
+        pendingExitCode = 1;
+    }
+    process.exit(pendingExitCode);
+}
 
 ['SIGINT', 'SIGTERM'].forEach(signal => {
-    process.on(signal, async () => {
-        await app.cleanup();
-        process.exit(0);
+    process.on(signal, () => {
+        shutdown(signal, 0);
     });
+});
+
+process.on('uncaughtException', (err) => {
+    error(`Uncaught exception: ${err && err.stack ? err.stack : err}`);
+    shutdown('uncaughtException', 1);
+});
+
+process.on('unhandledRejection', (reason) => {
+    const details = reason instanceof Error && reason.stack ? reason.stack : String(reason);
+    error(`Unhandled promise rejection: ${details}`);
+    shutdown('unhandledRejection', 1);
 });

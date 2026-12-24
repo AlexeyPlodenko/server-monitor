@@ -1,8 +1,8 @@
 # ServerMonitor
 
 [![Node.js CI](https://github.com/AlexeyPlodenko/server-monitor/actions/workflows/test.yml/badge.svg)](https://github.com/AlexeyPlodenko/server-monitor/actions/workflows/test.yml)
-[![Node.js Version](https://img.shields.io/badge/node-%3E%3D18.0.0-brightgreen.svg)](https://nodejs.org/)
-[![Tests](https://img.shields.io/badge/tests-96%20passing-brightgreen.svg)](https://github.com/AlexeyPlodenko/server-monitor)
+[![Node.js Version](https://img.shields.io/badge/node-%3E%3D22.0.0-brightgreen.svg)](https://nodejs.org/)
+[![Tests](https://img.shields.io/badge/tests-187%20passing-brightgreen.svg)](https://github.com/AlexeyPlodenko/server-monitor)
 [![License](https://img.shields.io/badge/license-Polyform-blue.svg)](package.json)
 
 A standalone Node.js script that monitors web services availability and sends notifications to Slack, Discord and/or Telegram.
@@ -122,6 +122,7 @@ All validator classes are located in `src/lib/validators/` and extend `AbstractV
 | `IsValidXml` | Validates XML syntax, root element, and proper tag nesting. | `new IsValidXml()` |
 | `IsValidRobotsTxt` | Validates `robots.txt` format, record blocks, and directive rules. Options: `allowEmpty`, `requireUserAgent`, `requireSitemap`. | `new IsValidRobotsTxt({ requireUserAgent: true, requireSitemap: true })` |
 | `IsValidSitemapXml` | Validates `sitemap.xml` structure (`<urlset>` or `<sitemapindex>`), `<loc>` URLs, `<lastmod>`, `<changefreq>`, and `<priority>`. | `new IsValidSitemapXml()` |
+| `QueueSitemapLinks` | Validates `<urlset>` `sitemap.xml` and enqueues unique page `<url><loc>` URLs into the persistent SQLite background queue for rate-limited HTTP status verification (ignores `<image:loc>`; place last in `validators`). Options: `validStatusCodes` (default `[200]`, supports wildcards like `'2xx'`/`'20x'`), `delayBetweenRequestsMs` (default `3000`), `maxAttempts` (default `2`), `maxFailures` (default `5`; `0`/`null` disables early stop), `maxFailureStatusCodes` (default `null` = all failures; supports codes/wildcards like `'5xx'`/`'50x'`), `method` (default `'GET'`). | `new QueueSitemapLinks({ validStatusCodes: [200], delayBetweenRequestsMs: 3000, maxFailures: 5, maxFailureStatusCodes: ['5xx'] })` |
 | `IsValidWebmanifest` | Validates Web App Manifest (`site.webmanifest`) JSON format and properties. Options: `allowEmpty`, `requireName`, `requireShortName`, `requireStartUrl`, `requireIcons`. | `new IsValidWebmanifest({ requireName: true, requireIcons: true })` |
 
 ### Advanced Options
@@ -154,7 +155,7 @@ To handle this, you can pass `requestOptions: { rejectUnauthorized: false }` to 
 
 ServerMonitor maintains high code stability and reliability standards:
 
-* **Automated Unit Testing Suite**: 96+ tests covering all HTTP request drivers, timing instrumentation, SQLite state storage, and validators using Node.js's native test runner (`node --test`).
+* **Automated Unit Testing Suite**: 187 tests covering all HTTP request drivers, timing instrumentation, SQLite state storage, background queue, and validators using Node.js's native test runner (`node --test`).
 * **Continuous Integration (CI)**: GitHub Actions workflow (`.github/workflows/test.yml`) automatically builds and tests code on every push and pull request.
 * **Strict Validation Isolation**: Custom validators extend `AbstractValidator` and throw isolated `ValidationFailed` exceptions on check failure without crashing the monitoring process.
 * **State & Notification Reliability**: Persistent SQLite state (`better-sqlite3`) prevents redundant duplicate alerts across restarts via configurable de-duplication timeout.
@@ -163,6 +164,18 @@ To run the unit test suite locally:
 
 ```bash
 npm test
+```
+
+To inspect queued sitemap link-check progress and recent jobs (read-only against `state/state.db`):
+
+```bash
+npm run queue:status
+```
+
+To continuously monitor queue progress (refreshes every 3s; override with `-- --interval=5000`):
+
+```bash
+npm run queue:watch
 ```
 
 ## Running with Docker
@@ -195,8 +208,10 @@ The application is configured with the following parameters in `ecosystem.config
 * **Name:** `server-monitor-pinger`
 * **Script:** `./src/pinger.js`
 * **Restart Policy:**
+    * **Auto Restart:** `true` (`min_uptime: 10s`, `max_restarts: 10`, `exp_backoff_restart_delay: 1000`)
+    * **Kill Timeout:** `20000` ms (waits for in-flight queue request, alert flush, and SQLite save)
     * **Cron Restart:** `0 3 * * *` (restarts every day at 3 AM)
-    * **Max Memory Restart:** `1000M`
+    * **Max Memory Restart:** `400M`
 * **Logging:**
     * **Log Date Format:** `YYYY-MM-DD HH:mm:ss`
     * **Output Log:** `./logs/out.log`
@@ -205,3 +220,7 @@ The application is configured with the following parameters in `ecosystem.config
 * **Environments:**
     * `development`: Default environment
     * `production`: Production environment (set with `--env production`)
+
+## Roadmap
+
+See [docs/service-roadmap.md](docs/service-roadmap.md) for the phased plan to evolve `server-monitor` into a multi-tenant monitoring service.

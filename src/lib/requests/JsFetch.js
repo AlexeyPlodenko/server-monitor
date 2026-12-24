@@ -69,15 +69,17 @@ export default class JsFetch {
                 const urlObj = new URL(this.#url);
                 const client = urlObj.protocol === 'https:' ? https : http;
                 
+                const { discardBody, ...httpOptions } = this.#options;
+
                 const requestOptions = {
                     method: 'GET',
                     agent: false,
-                    ...this.#options,
+                    ...httpOptions,
                     headers: {
                         'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0',
-                        ...(this.#options.headers || {})
+                        ...(httpOptions.headers || {})
                     },
-                    timeout: this.#options.timeout || 30000,
+                    timeout: httpOptions.timeout || 30000,
                 };
 
                 if (this.#ip) {
@@ -114,6 +116,50 @@ export default class JsFetch {
                 req.on('response', (res) => {
                     const firstByteTime = Date.now() - this.#startTime;
                     this.#timings.firstByte = firstByteTime - (this.#timings.dnsLookup || 0) - (this.#timings.tcpConnection || 0) - (this.#timings.tlsHandshake || 0);
+
+                    if (discardBody) {
+                        let finished = false;
+                        const wrappedResponse = {
+                            statusCode: res.statusCode,
+                            headers: res.headers,
+                            text: async () => ''
+                        };
+
+                        const finishSuccess = () => {
+                            if (!finished) {
+                                finished = true;
+                                this.#endTime = Date.now();
+                                this.#timings.download = this.#endTime - this.#startTime - firstByteTime;
+                                this.#timings.total = this.#endTime - this.#startTime;
+                                resolve(wrappedResponse);
+                            }
+                        };
+
+                        res.on('error', (err) => {
+                            if (!finished) {
+                                finished = true;
+                                res.destroy();
+                                req.destroy();
+                                reject(err);
+                            }
+                        });
+
+                        res.on('end', finishSuccess);
+
+                        res.on('close', () => {
+                            if (!finished) {
+                                if (res.complete) {
+                                    finishSuccess();
+                                } else {
+                                    finished = true;
+                                    reject(new Error('Response stream closed prematurely'));
+                                }
+                            }
+                        });
+
+                        res.resume();
+                        return;
+                    }
 
                     // We wrap the response to maintain compatibility with the old interface
                     const wrappedResponse = {

@@ -239,5 +239,51 @@ describe('IsValidSitemapXml', () => {
         assert.equal(await validator.isValid$(), false);
         assert.equal(await validator.errorMessage$(), 'Invalid sitemap XML: <sitemapindex> exceeds limit of 50,000 sitemaps (contains 50001).');
     });
+
+    describe('extractPageUrls', () => {
+        it('extracts unique <url><loc> URLs, decodes XML entities, and ignores <image:loc>', () => {
+            const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+    <url>
+        <loc>https://example.com/page?a=1&amp;b=2</loc>
+        <image:image><image:loc>https://example.com/photo.jpg</image:loc></image:image>
+    </url>
+    <url>
+        <loc>https://example.com/page?a=1&amp;b=2</loc>
+    </url>
+    <url>
+        <loc>https://example.com/other</loc>
+    </url>
+</urlset>`;
+
+            assert.deepEqual(IsValidSitemapXml.extractPageUrls(xml), {
+                type: 'urlset',
+                urls: [
+                    'https://example.com/page?a=1&b=2',
+                    'https://example.com/other'
+                ]
+            });
+        });
+
+        it('returns sitemapindex type with empty urls for <sitemapindex>', () => {
+            const xml = `<?xml version="1.0"?>
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+    <sitemap><loc>https://example.com/s1.xml</loc></sitemap>
+    <sitemap><loc>https://example.com/s2.xml</loc></sitemap>
+</sitemapindex>`;
+
+            assert.deepEqual(IsValidSitemapXml.extractPageUrls(xml), {
+                type: 'sitemapindex',
+                urls: []
+            });
+        });
+
+        it('returns unknown type for non-sitemap XML', () => {
+            assert.deepEqual(IsValidSitemapXml.extractPageUrls('<html></html>'), {
+                type: 'unknown',
+                urls: []
+            });
+        });
+    });
 });
 

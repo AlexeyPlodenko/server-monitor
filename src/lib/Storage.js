@@ -97,6 +97,15 @@ export default class Storage {
     }
 
     /**
+     * Returns the underlying SQLite database instance for sharing across stores.
+     *
+     * @returns {import('better-sqlite3').Database}
+     */
+    getDb() {
+        return this.#db;
+    }
+
+    /**
      * @returns {Promise<void>}
      */
     async close$() {

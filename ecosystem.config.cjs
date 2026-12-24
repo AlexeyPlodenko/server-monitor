@@ -7,7 +7,12 @@ module.exports = {
         log_date_format: "YYYY-MM-DD HH:mm:ss",
 
         cron_restart: "0 3 * * *", // Every day at 3 AM
-        max_memory_restart: "1000M",
+        max_memory_restart: "400M",
+        autorestart: true,
+        min_uptime: "10s",
+        max_restarts: 10,
+        exp_backoff_restart_delay: 1000,
+        kill_timeout: 20000,
 
         out_file: "./logs/out.log",
         error_file: "./logs/errors.log",

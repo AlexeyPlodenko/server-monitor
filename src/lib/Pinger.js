@@ -7,6 +7,7 @@ import util from "util";
 import SlackNotifier from "./notifications/SlackNotifier.js";
 import DiscordNotifier from "./notifications/DiscordNotifier.js";
 import TelegramNotifier from "./notifications/TelegramNotifier.js";
+import QueueWorker from "./queue/QueueWorker.js";
 
 export default class Pinger {
     /**
@@ -70,13 +71,44 @@ export default class Pinger {
     #storage;
 
     /**
-     * @param {Storage} storage
+     * @type {import('./queue/QueueStore.js').default|null}
      */
-    constructor(storage) {
+    #queueStore;
+
+    /**
+     * @type {QueueWorker|null}
+     */
+    #queueWorker = null;
+
+    /**
+     * @type {Promise<void>|null}
+     */
+    #cleanupPromise = null;
+
+    /**
+     * @type {Set<Promise<void>>}
+     */
+    #inFlightTests = new Set();
+
+    /**
+     * @param {Storage} storage
+     * @param {import('./queue/QueueStore.js').default|null} [queueStore]
+     */
+    constructor(storage, queueStore = null) {
         this.#storage = storage;
+        this.#queueStore = queueStore;
         this.#slackNotifier = new SlackNotifier(this.#sentMessages, config.deduplicationTimeoutMs);
         this.#discordNotifier = new DiscordNotifier(this.#sentMessages, config.deduplicationTimeoutMs);
         this.#telegramNotifier = new TelegramNotifier(this.#sentMessages, config.deduplicationTimeoutMs);
+
+        if (this.#queueStore) {
+            this.#queueWorker = new QueueWorker({
+                queueStore: this.#queueStore,
+                lastRunByDomain: this.#lastRunByDomain,
+                onJobPassed: (summary) => this.#handleQueuedJobPassed(summary),
+                onJobFailed: (summary, message) => this.#handleQueuedJobFailed(summary, message)
+            });
+        }
     }
 
     /**
@@ -192,24 +224,36 @@ export default class Pinger {
             test.lastCheckTime = now().getTime(); // Store as timestamp directly
             this.#lastRunByDomain.set(domain, Date.now());
 
-            const respTest = new ResponseTest(test);
+            const respTest = this.#queueStore
+                ? new ResponseTest(test, { queueStore: this.#queueStore })
+                : new ResponseTest(test);
 
-            try {
-                await respTest.execute$();
-                info(chalk.green(`Test "${test.name}" passed.`));
-            } catch (err) {
-                if (err instanceof ValidationFailed) {
-                    info(chalk.red(err.message));
-                    this.#notify$(test, err.message);
-                } else if (err instanceof Error) {
-                    // Catch any other Error, including timeout errors
-                    const message = Pinger.formatErrorMessage(test, err);
-                    error(message);
-                    this.#notify$(test, message);
-                } else {
-                    throw err; // Re-throw if it's not an Error object
+            const testPromise = (async () => {
+                try {
+                    const result = await respTest.execute$();
+                    if (!result || !result.deferred) {
+                        info(chalk.green(`Test "${test.name}" passed.`));
+                    }
+                } catch (err) {
+                    if (err instanceof ValidationFailed) {
+                        info(chalk.red(err.message));
+                        this.#notify$(test, err.message);
+                    } else if (err instanceof Error) {
+                        // Catch any other Error, including timeout errors
+                        const message = Pinger.formatErrorMessage(test, err);
+                        error(message);
+                        this.#notify$(test, message);
+                    } else {
+                        throw err; // Re-throw if it's not an Error object
+                    }
                 }
-            }
+            })();
+
+            this.#inFlightTests.add(testPromise);
+            testPromise.then(
+                () => this.#inFlightTests.delete(testPromise),
+                () => this.#inFlightTests.delete(testPromise)
+            );
         }, 99);
 
         this.#cleanupInterval = setInterval(() => this.#periodicCleanup(), 3600000); // 1 hour
@@ -217,7 +261,32 @@ export default class Pinger {
         const stateSaveIntervalMs = (config.stateSaveIntervalSeconds || 60) * 1000;
         this.#stateSaveInterval = setInterval(() => this.saveState$(), stateSaveIntervalMs);
 
+        if (this.#queueWorker) {
+            this.#queueWorker.start$().catch(err => error(`Failed to start queue worker: ${err.message}`));
+        }
+
         return this;
+    }
+
+    /**
+     * @param {{ testName: string, passedCount: number, totalCount: number }} summary
+     */
+    #handleQueuedJobPassed(summary) {
+        info(chalk.green(`Test "${summary.testName}" passed (${summary.passedCount}/${summary.totalCount} links OK).`));
+    }
+
+    /**
+     * @param {{ testName: string }} summary
+     * @param {string} message
+     */
+    #handleQueuedJobFailed(summary, message) {
+        info(chalk.red(message));
+        const test = this.#tests ? this.#tests.find(t => t.name === summary.testName) : null;
+        if (test) {
+            this.#notify$(test, message);
+        } else {
+            error(`Cannot send notification for queued job "${summary.testName}": no matching loaded test found.`);
+        }
     }
 
     /**
@@ -301,10 +370,31 @@ export default class Pinger {
     /**
      * @returns {Promise<void>}
      */
-    async cleanup() {
+    cleanup() {
+        if (this.#cleanupPromise) {
+            return this.#cleanupPromise;
+        }
+
+        this.#cleanupPromise = this.#runCleanup$();
+        return this.#cleanupPromise;
+    }
+
+    /**
+     * @returns {Promise<void>}
+     */
+    async #runCleanup$() {
         clearInterval(this.#mainInterval);
         clearInterval(this.#cleanupInterval);
         clearInterval(this.#stateSaveInterval);
+
+        if (this.#queueWorker) {
+            await this.#queueWorker.stop$();
+        }
+
+        if (this.#inFlightTests.size > 0) {
+            await Promise.allSettled(this.#inFlightTests);
+        }
+
         info('Cleaning up and sending remaining notification messages...');
 
         const promises = [];

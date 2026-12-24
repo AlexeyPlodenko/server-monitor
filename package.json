@@ -3,13 +3,14 @@
     "license": "Polyform Non-Commercial",
     "scripts": {
         "start": "node src/pinger.js",
-        "test": "node --test src/**/*.test.js"
+        "test": "node --test src/**/*.test.js",
+        "queue:status": "node src/queueStatus.js",
+        "queue:watch": "node src/queueStatus.js --watch"
     },
     "dependencies": {
-        "@slack/web-api": "7.14.1",
-        "@slack/webhook": "7.0.7",
-        "better-sqlite3": "11.10.0",
-        "chalk": "5.6.2",
+        "@slack/webhook": "8.1.2",
+        "better-sqlite3": "13.2.0",
+        "chalk": "6.0.1",
         "discord-webhook-node": "1.1.8"
     },
     "pnpm": {

@@ -92,4 +92,92 @@ describe('ResponseTest', () => {
         assert.equal(capturedUrl, 'https://example.com');
         assert.deepEqual(capturedOptions, { ip: '1.2.3.4', timeout: 5000 });
     });
+
+    it('injects testName, testUrl, and queueStore when supported by validator', async () => {
+        const calls = {};
+
+        class MockRequest {
+            constructor(url) {
+                this.url = url;
+            }
+        }
+
+        const fakeQueueStore = { id: 'queue' };
+        const mockValidator = {
+            setRequest: (req) => { calls.req = req; },
+            setTestName: (name) => { calls.name = name; },
+            setTestUrl: (url) => { calls.url = url; },
+            setQueueStore: (store) => { calls.store = store; },
+            isValid$: async () => true,
+            errorMessage$: async () => ''
+        };
+
+        const responseTest = new ResponseTest({
+            name: 'Queue Test',
+            url: 'https://example.com/sitemap.xml',
+            request: MockRequest,
+            validators: [mockValidator]
+        }, { queueStore: fakeQueueStore });
+
+        await responseTest.execute$();
+
+        assert.equal(calls.name, 'Queue Test');
+        assert.equal(calls.url, 'https://example.com/sitemap.xml');
+        assert.equal(calls.store, fakeQueueStore);
+    });
+
+    it('does not call setQueueStore when context omits queueStore', async () => {
+        let queueStoreCalled = false;
+
+        class MockRequest {}
+
+        const mockValidator = {
+            setRequest: () => {},
+            setQueueStore: () => { queueStoreCalled = true; },
+            isValid$: async () => true,
+            errorMessage$: async () => ''
+        };
+
+        const responseTest = new ResponseTest({
+            name: 'Default Test',
+            url: 'https://example.com',
+            request: MockRequest,
+            validators: [mockValidator]
+        });
+
+        await responseTest.execute$();
+        assert.equal(queueStoreCalled, false);
+    });
+
+    it('returns deferred true when any validator reports isDeferred() === true', async () => {
+        class MockRequest {}
+
+        const normalValidator = {
+            setRequest: () => {},
+            isValid$: async () => true,
+            errorMessage$: async () => ''
+        };
+        const deferredValidator = {
+            setRequest: () => {},
+            isValid$: async () => true,
+            isDeferred: () => true,
+            errorMessage$: async () => ''
+        };
+
+        const normalResult = await new ResponseTest({
+            name: 'Normal Test',
+            url: 'https://example.com',
+            request: MockRequest,
+            validators: [normalValidator]
+        }).execute$();
+        assert.deepEqual(normalResult, { deferred: false });
+
+        const deferredResult = await new ResponseTest({
+            name: 'Deferred Test',
+            url: 'https://example.com/sitemap.xml',
+            request: MockRequest,
+            validators: [normalValidator, deferredValidator]
+        }).execute$();
+        assert.deepEqual(deferredResult, { deferred: true });
+    });
 });

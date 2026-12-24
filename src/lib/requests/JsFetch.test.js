@@ -67,4 +67,20 @@ describe('JsFetch', () => {
             await fetcher.load$();
         });
     });
+
+    it('drains and discards response body when discardBody is true', async () => {
+        const fetcher = new JsFetch(`${baseUrl}/test`, { discardBody: true });
+
+        const statusCode = await fetcher.getResponseStatusCode$();
+        assert.equal(statusCode, 200);
+
+        const text = await fetcher.getResponseText$();
+        assert.equal(text, '');
+
+        const headers = await fetcher.getResponseHeaders$();
+        assert.equal(headers['content-type'], 'text/plain');
+
+        const timings = fetcher.getTimings();
+        assert.ok(typeof timings.total === 'number');
+    });
 });

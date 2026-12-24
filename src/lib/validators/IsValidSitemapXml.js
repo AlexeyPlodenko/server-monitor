@@ -221,6 +221,61 @@ export default class IsValidSitemapXml extends IsValidXml {
     }
 
     /**
+     * Decodes basic XML entities in text nodes (e.g. URL query strings with &amp;).
+     * @param {string} text
+     * @returns {string}
+     */
+    static decodeXmlEntities(text) {
+        return text
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&quot;/g, '"')
+            .replace(/&apos;/g, "'")
+            .replace(/&amp;/g, '&');
+    }
+
+    /**
+     * Extracts unique absolute HTTP/HTTPS page URLs from <url><loc> (for <urlset>).
+     * Returns { type: 'sitemapindex', urls: [] } for sitemap index documents and
+     * { type: 'unknown', urls: [] } for non-sitemap XML.
+     * Namespaced tags such as <image:loc> are intentionally ignored.
+     *
+     * @param {string} xmlText
+     * @returns {{ type: 'urlset'|'sitemapindex'|'unknown', urls: string[] }}
+     */
+    static extractPageUrls(xmlText) {
+        const root = IsValidSitemapXml.buildXmlTree(xmlText);
+        if (!root) {
+            return { type: 'unknown', urls: [] };
+        }
+
+        const rootName = root.name.toLowerCase();
+        if (rootName === 'sitemapindex') {
+            return { type: 'sitemapindex', urls: [] };
+        }
+        if (rootName !== 'urlset') {
+            return { type: 'unknown', urls: [] };
+        }
+
+        const seen = new Set();
+        const urls = [];
+
+        for (const child of root.children) {
+            if (child.name.toLowerCase() !== 'url') continue;
+            const locNode = child.children.find(c => c.name.toLowerCase() === 'loc');
+            if (!locNode || !locNode.text) continue;
+
+            const decoded = IsValidSitemapXml.decodeXmlEntities(locNode.text.trim());
+            if (!/^https?:\/\//i.test(decoded) || seen.has(decoded)) continue;
+
+            seen.add(decoded);
+            urls.push(decoded);
+        }
+
+        return { type: 'urlset', urls };
+    }
+
+    /**
      * @returns {Promise<boolean>}
      */
     async isValid$() {
