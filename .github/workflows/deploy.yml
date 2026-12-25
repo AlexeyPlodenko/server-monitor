@@ -92,6 +92,7 @@ jobs:
         uses: google-github-actions/setup-gcloud@v2
 
       - name: Deploy to GCP Ubuntu VM via IAP tunnel
+        timeout-minutes: 5
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
@@ -106,28 +107,15 @@ jobs:
 
           port="${DEPLOY_PORT:-22}"
           deploy_path="${DEPLOY_PATH:-/server-monitor}"
-          local_port=2222
           ssh_dir="$HOME/.ssh"
           key_file="$ssh_dir/deploy_key"
           known_hosts_file="$ssh_dir/deploy_known_hosts"
-          tunnel_log="$(mktemp)"
-          tunnel_pid=""
 
           mkdir -p "$ssh_dir"
           chmod 700 "$ssh_dir"
 
           cleanup() {
-            local exit_code=$?
-            if [ "$exit_code" -ne 0 ] && [ -s "$tunnel_log" ]; then
-              echo "::group::IAP tunnel log" >&2
-              cat "$tunnel_log" >&2
-              echo "::endgroup::" >&2
-            fi
-            if [ -n "$tunnel_pid" ] && kill -0 "$tunnel_pid" 2>/dev/null; then
-              kill "$tunnel_pid" 2>/dev/null || true
-              wait "$tunnel_pid" 2>/dev/null || true
-            fi
-            rm -f "$key_file" "$known_hosts_file" "$tunnel_log"
+            rm -f "$key_file" "$known_hosts_file"
           }
           trap cleanup EXIT INT TERM
 
@@ -137,42 +125,20 @@ jobs:
           install -m 644 /dev/null "$known_hosts_file"
           printf '%s\n' "${DEPLOY_SSH_KNOWN_HOSTS//$'\r'/}" > "$known_hosts_file"
 
-          gcloud compute start-iap-tunnel "$GCP_INSTANCE" "$port" \
-            --project="$GCP_PROJECT_ID" \
-            --zone="$GCP_ZONE" \
-            --local-host-port="127.0.0.1:${local_port}" \
-            >"$tunnel_log" 2>&1 &
-          tunnel_pid=$!
-
-          tunnel_ready=0
-          for _ in $(seq 1 40); do
-            if ! kill -0 "$tunnel_pid" 2>/dev/null; then
-              echo "::error::IAP tunnel process exited unexpectedly." >&2
-              exit 1
-            fi
-            if grep -q "Listening on port \[${local_port}\]" "$tunnel_log"; then
-              tunnel_ready=1
-              break
-            fi
-            sleep 0.5
-          done
-
-          if [ "$tunnel_ready" -ne 1 ]; then
-            echo "::error::Timed out waiting for IAP tunnel on 127.0.0.1:${local_port}." >&2
-            exit 1
-          fi
-
           printf -v remote_path '%q' "$deploy_path"
 
           ssh \
             -i "$key_file" \
-            -p "$local_port" \
+            -p "$port" \
             -o BatchMode=yes \
             -o StrictHostKeyChecking=yes \
             -o HostKeyAlias="$GCP_INSTANCE" \
             -o UserKnownHostsFile="$known_hosts_file" \
-            -o ConnectTimeout=15 \
-            -- "${DEPLOY_USER}@127.0.0.1" \
+            -o ConnectTimeout=30 \
+            -o ServerAliveInterval=15 \
+            -o ServerAliveCountMax=3 \
+            -o ProxyCommand="gcloud compute start-iap-tunnel ${GCP_INSTANCE} %p --listen-on-stdin --project=${GCP_PROJECT_ID} --zone=${GCP_ZONE} --quiet" \
+            -- "${DEPLOY_USER}@${GCP_INSTANCE}" \
             "bash -s -- ${remote_path}" <<'EOF'
           set -euo pipefail
 
