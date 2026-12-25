@@ -9,14 +9,10 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    if: github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/test.yml
-
   deploy:
-    needs: test
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
+    environment: production
     concurrency:
       group: deploy-production
       cancel-in-progress: false

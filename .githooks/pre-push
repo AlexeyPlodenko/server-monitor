@@ -1,0 +1,48 @@
+#!/bin/sh
+# Pre-push gate: runs the unit test suite locally before pushing to save GitHub Actions minutes.
+
+set -eu
+
+# When invoked by git push ($# >= 1), inspect stdin refs and skip tests only if
+# no non-deletion ref updates are present.
+if [ "$#" -ge 1 ]; then
+    REF_COUNT=0
+    HAS_NON_DELETE=0
+    while read -r local_ref local_oid remote_ref remote_oid || [ -n "${local_ref:-}" ]; do
+        [ -n "${local_ref:-}" ] || continue
+        REF_COUNT=$((REF_COUNT + 1))
+        case "${local_oid:-}" in
+            ""|"(delete)")
+                ;;
+            *[1-9a-fA-F]*)
+                HAS_NON_DELETE=1
+                ;;
+        esac
+    done
+
+    if [ "$REF_COUNT" -eq 0 ]; then
+        echo "[pre-push] No refs to push. Skipping tests."
+        exit 0
+    fi
+
+    if [ "$HAS_NON_DELETE" -eq 0 ]; then
+        echo "[pre-push] Deletion-only push detected. Skipping tests."
+        exit 0
+    fi
+fi
+
+echo "[pre-push] Running unit tests (npm test)..."
+
+if ! command -v npm >/dev/null 2>&1; then
+    echo "[pre-push] ERROR: 'npm' is not installed or not in PATH. Push aborted." >&2
+    exit 1
+fi
+
+if npm test; then
+    echo "[pre-push] All tests passed. Proceeding with push."
+    exit 0
+else
+    STATUS=$?
+    echo "[pre-push] Tests failed (exit code $STATUS). Push aborted." >&2
+    exit "$STATUS"
+fi

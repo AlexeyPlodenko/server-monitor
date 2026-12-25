@@ -1,6 +1,6 @@
 # ServerMonitor
 
-[![Node.js CI](https://github.com/AlexeyPlodenko/server-monitor/actions/workflows/test.yml/badge.svg)](https://github.com/AlexeyPlodenko/server-monitor/actions/workflows/test.yml)
+[![Deploy](https://github.com/AlexeyPlodenko/server-monitor/actions/workflows/deploy.yml/badge.svg)](https://github.com/AlexeyPlodenko/server-monitor/actions/workflows/deploy.yml)
 [![Node.js Version](https://img.shields.io/badge/node-%3E%3D22.0.0-brightgreen.svg)](https://nodejs.org/)
 [![Tests](https://img.shields.io/badge/tests-187%20passing-brightgreen.svg)](https://github.com/AlexeyPlodenko/server-monitor)
 [![License](https://img.shields.io/badge/license-Polyform-blue.svg)](package.json)
@@ -156,9 +156,15 @@ To handle this, you can pass `requestOptions: { rejectUnauthorized: false }` to 
 ServerMonitor maintains high code stability and reliability standards:
 
 * **Automated Unit Testing Suite**: 187 tests covering all HTTP request drivers, timing instrumentation, SQLite state storage, background queue, and validators using Node.js's native test runner (`node --test`).
-* **Continuous Integration (CI)**: GitHub Actions workflow (`.github/workflows/test.yml`) automatically builds and tests code on every push and pull request.
+* **Pre-push Gate (`.githooks/pre-push`)**: Runs `npm test` locally before every `git push` (saving GitHub Actions CI minutes). Enable once per clone with `npm run hooks:install`.
 * **Strict Validation Isolation**: Custom validators extend `AbstractValidator` and throw isolated `ValidationFailed` exceptions on check failure without crashing the monitoring process.
 * **State & Notification Reliability**: Persistent SQLite state (`better-sqlite3`) prevents redundant duplicate alerts across restarts via configurable de-duplication timeout.
+
+To enable the local pre-push test hook once per clone:
+
+```bash
+npm run hooks:install
+```
 
 To run the unit test suite locally:
 
@@ -223,9 +229,9 @@ The application is configured with the following parameters in `ecosystem.config
 
 ### Automated Deployment (GitHub Actions -> GCP IAP Tunnel)
 
-Pushes to `main` (and manual runs via `workflow_dispatch`) run [.github/workflows/deploy.yml](.github/workflows/deploy.yml), which reuses [.github/workflows/test.yml](.github/workflows/test.yml) and deploys after tests pass. It authenticates to Google Cloud via **Workload Identity Federation** (OIDC), opens a **GCP IAP TCP tunnel** (keeping public port `22` closed), and deploys over native OpenSSH. Gitignored server files (`/config.js`, `/tests/*`, `/state/*`, `/logs/*`) remain untouched on the VM.
+Pushes to `main` (and manual runs via `workflow_dispatch`) run [.github/workflows/deploy.yml](.github/workflows/deploy.yml) directly without re-running tests on GitHub (tests run locally in `.githooks/pre-push`). It authenticates to Google Cloud via **Workload Identity Federation** (OIDC), opens a **GCP IAP TCP tunnel** (keeping public port `22` closed), and deploys over native OpenSSH. Gitignored server files (`/config.js`, `/tests/*`, `/state/*`, `/logs/*`) remain untouched on the VM.
 
-Configure these **GitHub repository secrets** (`Settings -> Secrets and variables -> Actions -> Secrets`):
+Configure these **GitHub `production` environment secrets** (`Settings -> Environments -> production -> Environment secrets`):
 
 | Secret | Required | Description |
 |--------|----------|-------------|
@@ -234,7 +240,7 @@ Configure these **GitHub repository secrets** (`Settings -> Secrets and variable
 | `DEPLOY_SSH_KEY` | Yes | Private OpenSSH key authorized in the VM user's `~/.ssh/authorized_keys`. |
 | `DEPLOY_SSH_KNOWN_HOSTS` | Yes | Host key entry using the instance name as alias: `<GCP_INSTANCE> ssh-ed25519 <PUBKEY>` (verified on the VM). |
 
-Configure these **GitHub repository variables** (`Settings -> Secrets and variables -> Actions -> Variables`):
+Configure these **GitHub `production` environment variables** (`Settings -> Environments -> production -> Environment variables`):
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|

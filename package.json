@@ -5,7 +5,8 @@
         "start": "node src/pinger.js",
         "test": "node --test src/**/*.test.js",
         "queue:status": "node src/queueStatus.js",
-        "queue:watch": "node src/queueStatus.js --watch"
+        "queue:watch": "node src/queueStatus.js --watch",
+        "hooks:install": "git config core.hooksPath .githooks"
     },
     "dependencies": {
         "@slack/webhook": "8.1.2",
