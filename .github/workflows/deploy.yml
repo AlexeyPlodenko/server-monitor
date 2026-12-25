@@ -27,23 +27,39 @@ jobs:
           GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
-          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
-          GCP_ZONE: ${{ vars.GCP_ZONE }}
-          GCP_INSTANCE: ${{ vars.GCP_INSTANCE }}
-          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
-          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
-          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCP_ZONE: ${{ secrets.GCP_ZONE }}
+          GCP_INSTANCE: ${{ secrets.GCP_INSTANCE }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
         run: |
           set -euo pipefail
+
+          # Mask derived WIF substrings so they stay redacted if logged independently
+          wif_provider="${GCP_WORKLOAD_IDENTITY_PROVIDER:-}"
+          wif_provider="${wif_provider//$'\r'/}"
+          if [[ "$wif_provider" =~ ^(//iam\.googleapis\.com/)?projects/([0-9]+)/locations/[^/]+/workloadIdentityPools/([^/[:space:]]+)/providers/([^/[:space:]]+)[[:space:]]*$ ]]; then
+            echo "::add-mask::${BASH_REMATCH[2]}"
+            if [ "${#BASH_REMATCH[3]}" -ge 6 ]; then
+              echo "::add-mask::${BASH_REMATCH[3]}"
+            fi
+            if [ "${#BASH_REMATCH[4]}" -ge 6 ]; then
+              echo "::add-mask::${BASH_REMATCH[4]}"
+            fi
+          elif [[ "$wif_provider" =~ ^(//iam\.googleapis\.com/)?projects/([0-9]+)/ ]]; then
+            echo "::add-mask::${BASH_REMATCH[2]}"
+          fi
+
           missing=()
           [ -n "${GCP_WORKLOAD_IDENTITY_PROVIDER:-}" ] || missing+=("secret:GCP_WORKLOAD_IDENTITY_PROVIDER")
           [ -n "${GCP_SERVICE_ACCOUNT:-}" ] || missing+=("secret:GCP_SERVICE_ACCOUNT")
           [ -n "${DEPLOY_SSH_KEY:-}" ] || missing+=("secret:DEPLOY_SSH_KEY")
           [ -n "${DEPLOY_SSH_KNOWN_HOSTS:-}" ] || missing+=("secret:DEPLOY_SSH_KNOWN_HOSTS")
-          [ -n "${GCP_PROJECT_ID:-}" ] || missing+=("var:GCP_PROJECT_ID")
-          [ -n "${GCP_ZONE:-}" ] || missing+=("var:GCP_ZONE")
-          [ -n "${GCP_INSTANCE:-}" ] || missing+=("var:GCP_INSTANCE")
-          [ -n "${DEPLOY_USER:-}" ] || missing+=("var:DEPLOY_USER")
+          [ -n "${GCP_PROJECT_ID:-}" ] || missing+=("secret:GCP_PROJECT_ID")
+          [ -n "${GCP_ZONE:-}" ] || missing+=("secret:GCP_ZONE")
+          [ -n "${GCP_INSTANCE:-}" ] || missing+=("secret:GCP_INSTANCE")
+          [ -n "${DEPLOY_USER:-}" ] || missing+=("secret:DEPLOY_USER")
 
           if [ "${#missing[@]}" -gt 0 ]; then
             echo "::error::Missing required GitHub Actions configuration: ${missing[*]}"
@@ -83,25 +99,25 @@ jobs:
           fi
 
       - name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
 
       - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
+        uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
 
       - name: Deploy to GCP Ubuntu VM via IAP tunnel
         timeout-minutes: 5
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
-          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
-          GCP_ZONE: ${{ vars.GCP_ZONE }}
-          GCP_INSTANCE: ${{ vars.GCP_INSTANCE }}
-          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
-          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
-          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCP_ZONE: ${{ secrets.GCP_ZONE }}
+          GCP_INSTANCE: ${{ secrets.GCP_INSTANCE }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
         run: |
           set -euo pipefail
 
@@ -131,6 +147,7 @@ jobs:
             -i "$key_file" \
             -p "$port" \
             -o BatchMode=yes \
+            -o LogLevel=ERROR \
             -o StrictHostKeyChecking=yes \
             -o HostKeyAlias="$GCP_INSTANCE" \
             -o UserKnownHostsFile="$known_hosts_file" \
@@ -173,25 +190,31 @@ jobs:
 
           if [ "$deps_changed" -eq 1 ]; then
             if pm2 describe server-monitor-pinger >/dev/null 2>&1; then
-              pm2 stop server-monitor-pinger
+              pm2 stop server-monitor-pinger >/dev/null
             fi
             npm ci --omit=dev
           fi
 
           # Recreate process so updated ecosystem.config.cjs options always apply
           if pm2 describe server-monitor-pinger >/dev/null 2>&1; then
-            pm2 delete server-monitor-pinger
+            pm2 delete server-monitor-pinger >/dev/null
           fi
-          pm2 start ecosystem.config.cjs --env production
-          pm2 save
+          pm2 start ecosystem.config.cjs --env production >/dev/null
+          pm2 save >/dev/null
 
           sleep 10
           node -e '
             const { execSync } = require("node:child_process");
-            const raw = execSync("pm2 jlist", { encoding: "utf8" });
-            const start = raw.indexOf("[");
-            const list = JSON.parse(start >= 0 ? raw.slice(start) : raw);
-            const proc = list.find(item => item.name === "server-monitor-pinger");
+            let list;
+            try {
+              const raw = execSync("pm2 jlist", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+              const start = raw.indexOf("[");
+              list = JSON.parse(start >= 0 ? raw.slice(start) : raw);
+            } catch {
+              console.error("ERROR: Failed to query server-monitor-pinger status via pm2.");
+              process.exit(1);
+            }
+            const proc = Array.isArray(list) ? list.find(item => item.name === "server-monitor-pinger") : null;
             if (!proc || !proc.pm2_env || proc.pm2_env.status !== "online") {
               console.error("ERROR: server-monitor-pinger is not online after deploy.");
               process.exit(1);

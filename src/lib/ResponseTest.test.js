@@ -149,6 +149,41 @@ describe('ResponseTest', () => {
         assert.equal(queueStoreCalled, false);
     });
 
+    it('injects storage when context provides it and skips when omitted', async () => {
+        let capturedStorage = null;
+        let storageCalled = false;
+
+        class MockRequest {}
+
+        const mockValidator = {
+            setRequest: () => {},
+            setStorage: (s) => {
+                storageCalled = true;
+                capturedStorage = s;
+            },
+            isValid$: async () => true,
+            errorMessage$: async () => ''
+        };
+
+        await new ResponseTest({
+            name: 'No Storage Test',
+            url: 'https://example.com',
+            request: MockRequest,
+            validators: [mockValidator]
+        }).execute$();
+        assert.equal(storageCalled, false);
+
+        const fakeStorage = { id: 'sqlite' };
+        await new ResponseTest({
+            name: 'With Storage Test',
+            url: 'https://example.com',
+            request: MockRequest,
+            validators: [mockValidator]
+        }, { storage: fakeStorage }).execute$();
+        assert.equal(storageCalled, true);
+        assert.equal(capturedStorage, fakeStorage);
+    });
+
     it('returns deferred true when any validator reports isDeferred() === true', async () => {
         class MockRequest {}
 
@@ -179,5 +214,63 @@ describe('ResponseTest', () => {
             validators: [normalValidator, deferredValidator]
         }).execute$();
         assert.deepEqual(deferredResult, { deferred: true });
+    });
+
+    it('calls request.close() after passing, failing, and unexpected validator errors', async () => {
+        let closeCalls = 0;
+
+        class CloseableRequest {
+            close() {
+                closeCalls++;
+            }
+        }
+
+        const passingValidator = {
+            setRequest: () => {},
+            isValid$: async () => true,
+            errorMessage$: async () => ''
+        };
+        const failingValidator = {
+            setRequest: () => {},
+            isValid$: async () => false,
+            errorMessage$: async () => 'nope'
+        };
+        const throwingValidator = {
+            setRequest: () => {},
+            isValid$: async () => {
+                throw new Error('boom');
+            },
+            errorMessage$: async () => ''
+        };
+
+        await new ResponseTest({
+            name: 'Pass Close',
+            url: 'https://example.com',
+            request: CloseableRequest,
+            validators: [passingValidator]
+        }).execute$();
+        assert.equal(closeCalls, 1);
+
+        await assert.rejects(
+            () => new ResponseTest({
+                name: 'Fail Close',
+                url: 'https://example.com',
+                request: CloseableRequest,
+                validators: [failingValidator]
+            }).execute$(),
+            ValidationFailed
+        );
+        assert.equal(closeCalls, 2);
+
+        await assert.rejects(
+            () => new ResponseTest({
+                name: 'Throw Close',
+                url: 'https://example.com',
+                request: CloseableRequest,
+                validators: [throwingValidator]
+            }).execute$(),
+            /boom/
+        );
+        assert.equal(closeCalls, 3);
     });
 });

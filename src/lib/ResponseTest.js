@@ -30,29 +30,38 @@ export default class ResponseTest {
         const resp = new this.#test.request(this.#test.url, options);
         let deferred = false;
 
-        for (const validator of this.#test.validators) {
-            validator.setRequest(resp);
-            if (typeof validator.setTestName === 'function') {
-                validator.setTestName(this.#test.name);
-            }
-            if (typeof validator.setTestUrl === 'function') {
-                validator.setTestUrl(this.#test.url);
-            }
-            if (this.#context.queueStore && typeof validator.setQueueStore === 'function') {
-                validator.setQueueStore(this.#context.queueStore);
+        try {
+            for (const validator of this.#test.validators) {
+                validator.setRequest(resp);
+                if (typeof validator.setTestName === 'function') {
+                    validator.setTestName(this.#test.name);
+                }
+                if (typeof validator.setTestUrl === 'function') {
+                    validator.setTestUrl(this.#test.url);
+                }
+                if (this.#context.queueStore && typeof validator.setQueueStore === 'function') {
+                    validator.setQueueStore(this.#context.queueStore);
+                }
+                if (this.#context.storage && typeof validator.setStorage === 'function') {
+                    validator.setStorage(this.#context.storage);
+                }
+
+                if (!await validator.isValid$()) {
+                    throw new ValidationFailed(
+                        `Test "${this.#test.name}" failed for the URL "${this.#test.url}". ${await validator.errorMessage$()}`
+                    );
+                }
+
+                if (typeof validator.isDeferred === 'function' && validator.isDeferred()) {
+                    deferred = true;
+                }
             }
 
-            if (!await validator.isValid$()) {
-                throw new ValidationFailed(
-                    `Test "${this.#test.name}" failed for the URL "${this.#test.url}". ${await validator.errorMessage$()}`
-                );
-            }
-
-            if (typeof validator.isDeferred === 'function' && validator.isDeferred()) {
-                deferred = true;
+            return { deferred };
+        } finally {
+            if (typeof resp.close === 'function') {
+                resp.close();
             }
         }
-
-        return { deferred };
     }
 }

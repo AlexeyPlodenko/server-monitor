@@ -17,8 +17,10 @@ export default class Storage {
             dbPath = path.join(dbDir, 'state.db');
         }
         this.#db = new Database(dbPath);
+        this.#db.pragma('busy_timeout = 5000');
         if (dbPath !== ':memory:') {
             this.#db.pragma('journal_mode = WAL');
+            this.#db.pragma('synchronous = NORMAL');
         }
     }
 

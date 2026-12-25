@@ -1,6 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import { extractTlsInfo } from '../helpers.js';
 
 /**
  * JsConnect is a utility class for performing HTTP requests, focusing solely on the connection
@@ -15,6 +16,7 @@ export default class JsConnect {
     #ip = null;
     #startTime = null;
     #endTime = null;
+    #tlsInfo = null;
 
     // Timings breakdown
     #timings = {
@@ -113,10 +115,14 @@ export default class JsConnect {
                     });
                     socket.on('secureConnect', () => {
                         this.#timings.tlsHandshake = Date.now() - this.#startTime - (this.#timings.dnsLookup || 0) - (this.#timings.tcpConnection || 0);
+                        this.#tlsInfo = extractTlsInfo(socket);
                     });
                 });
 
                 req.on('response', (res) => {
+                    if (urlObj.protocol === 'https:' && !this.#tlsInfo && res.socket && typeof res.socket.getPeerCertificate === 'function') {
+                        this.#tlsInfo = extractTlsInfo(res.socket);
+                    }
                     this.#endTime = Date.now();
                     this.#timings.firstByte = this.#endTime - this.#startTime - (this.#timings.dnsLookup || 0) - (this.#timings.tcpConnection || 0) - (this.#timings.tlsHandshake || 0);
                     this.#timings.total = this.#endTime - this.#startTime;
@@ -154,6 +160,14 @@ export default class JsConnect {
      */
     getTimings() {
         return this.#timings;
+    }
+
+    /**
+     * @returns {Promise<{authorized: boolean, authorizationError: string|null, protocol: string|null, cipher: Object|null, certificate: Object|null}|null>}
+     */
+    async getTlsInfo$() {
+        await this.load$();
+        return this.#tlsInfo;
     }
 
     /**

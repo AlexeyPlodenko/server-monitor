@@ -1,3 +1,4 @@
+import net from "node:net";
 import {d, error, info, log, now} from "./helpers.js";
 import ResponseTest from "./ResponseTest.js";
 import ValidationFailed from "./errors/ValidationFailed.js";
@@ -212,7 +213,7 @@ export default class Pinger {
                 return;
             }
 
-            const domain = new URL(test.url).hostname;
+            const domain = Pinger.extractDomain(test.url);
             const lastRun = this.#lastRunByDomain.get(domain) || 0;
             const delay = config.sameDomainDelayMs !== undefined ? config.sameDomainDelayMs : 1000;
 
@@ -224,9 +225,14 @@ export default class Pinger {
             test.lastCheckTime = now().getTime(); // Store as timestamp directly
             this.#lastRunByDomain.set(domain, Date.now());
 
-            const respTest = this.#queueStore
-                ? new ResponseTest(test, { queueStore: this.#queueStore })
-                : new ResponseTest(test);
+            const context = {};
+            if (this.#queueStore) {
+                context.queueStore = this.#queueStore;
+            }
+            if (this.#storage) {
+                context.storage = this.#storage;
+            }
+            const respTest = new ResponseTest(test, context);
 
             const testPromise = (async () => {
                 try {
@@ -286,6 +292,28 @@ export default class Pinger {
             this.#notify$(test, message);
         } else {
             error(`Cannot send notification for queued job "${summary.testName}": no matching loaded test found.`);
+        }
+    }
+
+    /**
+     * Safely extracts a domain/host key from a URL or bare host/IP string for rate limiting.
+     *
+     * @param {string} url
+     * @returns {string}
+     */
+    static extractDomain(url) {
+        if (typeof url !== 'string') {
+            return String(url);
+        }
+        const trimmed = url.trim();
+        if (net.isIP(trimmed)) {
+            return trimmed;
+        }
+        try {
+            const candidate = trimmed.includes('://') ? trimmed : `https://${trimmed}`;
+            return new URL(candidate).hostname || trimmed;
+        } catch {
+            return trimmed;
         }
     }
 

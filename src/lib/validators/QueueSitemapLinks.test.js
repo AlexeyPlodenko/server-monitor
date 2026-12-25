@@ -222,4 +222,87 @@ describe('QueueSitemapLinks', () => {
         assert.equal(await validator.isValid$(), true);
         assert.equal(validator.isDeferred(), true);
     });
+
+    it('follows nested <sitemapindex> when followSitemapIndex is true, deduplicates URLs, and enforces limits', async () => {
+        const indexXml = `<?xml version="1.0"?>
+<sitemapindex>
+    <sitemap><loc>https://example.com/sub-a.xml</loc></sitemap>
+    <sitemap><loc>https://example.com/sub-b.xml</loc></sitemap>
+</sitemapindex>`;
+        const subAXml = `<?xml version="1.0"?><urlset><url><loc>https://example.com/p1</loc></url><url><loc>https://example.com/p2</loc></url></urlset>`;
+        const subBXml = `<?xml version="1.0"?>
+<sitemapindex>
+    <sitemap><loc>https://example.com/sub-c.xml</loc></sitemap>
+    <sitemap><loc>https://example.com/sitemap.xml</loc></sitemap>
+</sitemapindex>`;
+        const subCXml = `<?xml version="1.0"?><urlset><url><loc>https://example.com/p2</loc></url><url><loc>https://example.com/p3</loc></url></urlset>`;
+
+        const map = new Map([
+            ['https://example.com/sub-a.xml', subAXml],
+            ['https://example.com/sub-b.xml', subBXml],
+            ['https://example.com/sub-c.xml', subCXml]
+        ]);
+
+        const validator = new QueueSitemapLinks({
+            followSitemapIndex: true,
+            maxDepth: 2,
+            maxSubSitemaps: 10,
+            maxUrls: 2,
+            fetchSitemap$: async (url) => {
+                if (!map.has(url)) throw new Error('404');
+                return map.get(url);
+            }
+        });
+        validator.setRequest({
+            getUrl: () => 'https://example.com/sitemap.xml',
+            getResponseText$: async () => indexXml
+        });
+        validator.setTestName('nested-index');
+        validator.setTestUrl('https://example.com/sitemap.xml');
+        validator.setQueueStore(queueStore);
+
+        assert.equal(await validator.isValid$(), true);
+        assert.equal(validator.isDeferred(), true);
+
+        const job = storage.getDb().prepare('SELECT total_count FROM queue_jobs WHERE test_name = ?').get('nested-index');
+        assert.equal(job.total_count, 2); // capped at maxUrls = 2
+
+        // Exceeding maxDepth
+        const shallow = new QueueSitemapLinks({
+            followSitemapIndex: true,
+            maxDepth: 1,
+            fetchSitemap$: async (url) => map.get(url)
+        });
+        shallow.setRequest({ getUrl: () => 'https://example.com/sitemap.xml', getResponseText$: async () => indexXml });
+        shallow.setQueueStore(queueStore);
+        assert.equal(await shallow.isValid$(), false);
+        assert.match(await shallow.errorMessage$(), /maxDepth/);
+
+        // Exceeding maxSubSitemaps
+        const smallSub = new QueueSitemapLinks({
+            followSitemapIndex: true,
+            maxSubSitemaps: 1,
+            fetchSitemap$: async (url) => map.get(url)
+        });
+        smallSub.setRequest({ getUrl: () => 'https://example.com/sitemap.xml', getResponseText$: async () => indexXml });
+        smallSub.setQueueStore(queueStore);
+        assert.equal(await smallSub.isValid$(), false);
+        assert.match(await smallSub.errorMessage$(), /maxSubSitemaps/);
+
+        // Child fetch error propagation
+        const failing = new QueueSitemapLinks({
+            followSitemapIndex: true,
+            fetchSitemap$: async () => { throw new Error('HTTP 500'); }
+        });
+        failing.setRequest({ getUrl: () => 'https://example.com/sitemap.xml', getResponseText$: async () => indexXml });
+        failing.setQueueStore(queueStore);
+        assert.equal(await failing.isValid$(), false);
+        assert.match(await failing.errorMessage$(), /Failed to fetch child sitemap/);
+
+        // Constructor validation
+        assert.throws(() => new QueueSitemapLinks({ maxDepth: 0 }), /maxDepth/);
+        assert.throws(() => new QueueSitemapLinks({ maxSubSitemaps: 0 }), /maxSubSitemaps/);
+        assert.throws(() => new QueueSitemapLinks({ maxUrls: 0 }), /maxUrls/);
+        assert.throws(() => new QueueSitemapLinks({ fetchSitemap$: 'nope' }), /function/);
+    });
 });

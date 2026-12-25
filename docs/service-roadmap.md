@@ -6,11 +6,12 @@ This document captures the phased architecture plan for evolving `server-monitor
 
 ## Stage 1 — Single-Node MVP (Current → ~20 Sites)
 
-- **Infrastructure:** Single dedicated Ubuntu VM (2 vCPU, 952 MiB RAM, 0 B swap, ~3.9 GB free disk, `ulimit -n 1024`).
+- **Infrastructure:** Single dedicated Ubuntu VM (2 vCPU, 952 MiB RAM, 1 GiB swapfile with `vm.swappiness=10`, ~3.9 GB free disk prior to swap, raised open-file limit via `/etc/security/limits.d/99-nofile.conf` and PM2 `LimitNOFILE`).
   - PM2 `max_memory_restart` is lowered to `400M` in `ecosystem.config.cjs` so Node restarts gracefully before the Linux OOM killer triggers.
-  - Optional: add a 1 GB swapfile on the VM for extra safety during spikes or updates.
+  - `pm2-logrotate` is enabled (`max_size: 10M`, `retain: 7`, `compress: true`) to keep log disk usage bounded on the small disk.
   - Upgrade path before Stage 2: 2 vCPU / 2–4 GB RAM instance when monitoring more sites.
-- **Storage & Queue:** Single Node process using `better-sqlite3` (`state/state.db` in WAL mode) shared between test state and the persistent background link-check queue (`QueueStore` interface implemented by `SqliteQueueStore`).
+- **Storage & Queue:** Single Node process using `better-sqlite3` (`state/state.db` in WAL mode with `busy_timeout = 5000` and `synchronous = NORMAL`) shared between test state and the persistent background link-check queue (`QueueStore` interface implemented by `SqliteQueueStore`).
+  - Read-only queue inspection (`src/queueStatus.js`) also sets `busy_timeout = 5000` so concurrent reads never hit transient `SQLITE_BUSY` errors.
   - Two tables: `queue_jobs` and `queue_items`.
   - No Redis or extra worker daemon required.
 - **Restart Recovery:** Because `ecosystem.config.cjs` restarts PM2 daily at 03:00 (`cron_restart: "0 3 * * *"`), `QueueWorker.start$()` calls `resetStaleInProgress$()` to requeue interrupted items and `pruneCompletedJobs$()` to keep `state.db` compact (default 7-day retention).
@@ -19,11 +20,13 @@ This document captures the phased architecture plan for evolving `server-monitor
   - Exercises the real `GET` route on PHP/CMS sites, catching rendering/template `500` errors and avoiding `405 Method Not Allowed` or cache discrepancies.
   - Drains the response stream via `res.resume()` without buffering body chunks in RAM (safe on 952 MiB RAM).
   - Closes connections cleanly (avoiding Nginx `499` premature-close logs and socket leaks against `ulimit -n 1024`).
-  - Does not follow redirects, so `301`/`302` entries in a sitemap fail the `200` status check.
+  - Does not follow redirects on queued page checks, so `301`/`302` entries in a sitemap fail the `200` status check (`QueueSitemapLinks` passes `followRedirects: true` only when fetching child `<sitemapindex>` documents).
   - The `method` column remains configurable on queue items if `HEAD` is ever needed for specific sites.
 - **Scope & Reliability:**
+  - `JsFetch` closes unread response streams via `close()` (called in `ResponseTest.execute$()`'s `finally` block and `QueueSitemapLinks` fetcher) so failing early or header-only checks never leak sockets.
+  - `JsFetch` enforces a default 10 MiB buffered response cap (`maxResponseBytes`) and a hard total request deadline (`totalTimeout`, defaulting to `timeout`) so oversized responses or slow-trickle streams cannot exhaust RAM or stall `QueueWorker`.
   - Configured as its own separate test entry (independent schedule, notification channel, status codes, and pacing).
-  - Checks page `<url><loc>` entries only (namespaced tags like `<image:loc>` are ignored).
+  - Checks page `<url><loc>` entries only (namespaced tags like `<image:loc>` are ignored); nested `<sitemapindex>` crawling is supported via `followSitemapIndex` with `maxDepth`, `maxSubSitemaps`, and `maxUrls` caps.
   - Decodes basic XML entities and deduplicates URLs while preserving order.
   - Per-job `delayBetweenRequestsMs` (default `3000ms`), persisted via `queue_jobs.next_run_at`, paces consecutive requests for each sitemap job independently.
   - Accepts a configurable `validStatusCodes` list (default `[200]`).
@@ -50,7 +53,6 @@ This document captures the phased architecture plan for evolving `server-monitor
   - **PostgreSQL as DB + Queue:** Implement `PostgresQueueStore` using `SELECT ... FOR UPDATE SKIP LOCKED` to coordinate multiple stateless workers without introducing Redis yet.
   - **Diff-based stateful alerting:** Replace `BaseNotifier`'s 1-hour message deduplication with incident state transitions (`UP` → `DOWN` → `RECOVERED`) and sitemap diffs (e.g., *"2 new 404s since yesterday, 1 resolved"*).
   - **OS & connection tuning:** Raise `ulimit -n` to `65536` on worker nodes and enable per-domain HTTP keep-alive agents for bulk sitemap crawls to reduce TLS handshake overhead.
-  - **Nested sitemaps:** Extend sitemap ingestion to handle `<sitemapindex>` with strict depth and total-URL caps.
 
 ---
 

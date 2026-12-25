@@ -1,5 +1,8 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import Storage from './Storage.js';
 
 describe('Storage', () => {
@@ -38,5 +41,26 @@ describe('Storage', () => {
     it('returns null for non-existent app_state key', async () => {
         const loaded = await storage.getAppState$('unknown_key');
         assert.equal(loaded, null);
+    });
+
+    it('configures busy_timeout on in-memory databases', () => {
+        const db = storage.getDb();
+        assert.equal(db.pragma('busy_timeout', { simple: true }), 5000);
+    });
+
+    it('configures busy_timeout, WAL mode, and synchronous NORMAL on file-backed databases', async () => {
+        const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'server-monitor-storage-'));
+        const dbPath = path.join(tempDir, 'state.db');
+        const fileStorage = new Storage(dbPath);
+        try {
+            await fileStorage.init$();
+            const db = fileStorage.getDb();
+            assert.equal(db.pragma('busy_timeout', { simple: true }), 5000);
+            assert.equal(db.pragma('journal_mode', { simple: true }), 'wal');
+            assert.equal(db.pragma('synchronous', { simple: true }), 1);
+        } finally {
+            await fileStorage.close$();
+            fs.rmSync(tempDir, { recursive: true, force: true });
+        }
     });
 });

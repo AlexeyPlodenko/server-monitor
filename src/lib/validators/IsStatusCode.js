@@ -1,18 +1,28 @@
 import AbstractValidator from "./AbstractValidator.js";
+import { matchesStatusCode, normalizeStatusCodePatterns } from "../queue/statusCodePattern.js";
 
 export default class IsStatusCode extends AbstractValidator {
     /**
-     * @type {number[]}
+     * @type {Array<number|string>}
      */
     expectedStatusCode;
 
     /**
-     * @param {number|number[]} expectedStatusCode
+     * @param {number|string|Array<number|string>} expectedStatusCode
      */
     constructor(expectedStatusCode) {
         super();
 
-        this.expectedStatusCode = Array.isArray(expectedStatusCode) ? expectedStatusCode : [expectedStatusCode];
+        const normalized = normalizeStatusCodePatterns(expectedStatusCode, {
+            defaultValue: null,
+            optionName: 'expectedStatusCode'
+        });
+
+        if (!normalized) {
+            throw new Error('expectedStatusCode must contain HTTP status codes (100-599) or wildcard patterns like "2xx" or "20x".');
+        }
+
+        this.expectedStatusCode = normalized;
     }
 
     /**
@@ -27,7 +37,7 @@ export default class IsStatusCode extends AbstractValidator {
      */
     async isValid$() {
         const statusCode = await this.getValue$();
-        return this.expectedStatusCode.includes(statusCode);
+        return matchesStatusCode(statusCode, this.expectedStatusCode);
     }
 
     async errorMessage$() {

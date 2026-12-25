@@ -4,8 +4,8 @@ Node.js web service monitor; notifies Slack/Discord/Telegram.
 ## Tech Stack & Structure
 - ESM, native `node:http`/`node:https` modules, `better-sqlite3` (state). Follow `.editorconfig`.
 - `src/`: Core logic.
-  - `lib/requests/`: Request impls (`JsFetch`).
-  - `lib/validators/`: Validators (`IsStatusCode`, `HasText`, `HasMimeType`, `HasBaseUrl`, `HasLoadedWithinMs`, `IsValidXml`, `IsValidRobotsTxt`, `IsValidSitemapXml`, `IsValidWebmanifest`, `NotEmpty`).
+  - `lib/requests/`: Request impls (`JsFetch`, `JsConnect`, `JsTls`, `JsDns`, `JsRdap`).
+  - `lib/validators/`: Validators (`IsStatusCode`, `HasText`, `DoesNotHaveText`, `MatchesRegex`, `HasHeader`, `HasSecurityHeaders`, `HasMimeType`, `IsMimeType`, `HasBaseUrl`, `HasRedirectChain`, `HasContentLength`, `HasLoadedWithinMs`, `IsValidJson`, `HasJsonPath`, `IsValidXml`, `IsValidRobotsTxt`, `IsValidSitemapXml`, `QueueSitemapLinks`, `QueuePageLinks`, `IsValidWebmanifest`, `HasSeoMeta`, `HasNoMixedContent`, `IsValidFeed`, `IsValidSecurityTxt`, `IsValidAdsTxt`, `HasUnchangedContent`, `NotEmpty`, `HasValidSslCertificate`, `HasDnsRecord`, `HasValidDomain`, `NotOnDnsbl`).
 - `tests/`: JS files exporting `tests` array.
 - `config.js`: Global config. `state/`: SQLite DBs. `logs/`: Logs.
 

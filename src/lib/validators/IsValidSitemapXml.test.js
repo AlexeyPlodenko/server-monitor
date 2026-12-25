@@ -285,5 +285,35 @@ describe('IsValidSitemapXml', () => {
             });
         });
     });
+
+    describe('extractSitemapUrls', () => {
+        it('extracts unique decoded <sitemap><loc> URLs from <sitemapindex>', () => {
+            const xml = `<?xml version="1.0"?>
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+    <sitemap><loc>https://example.com/s1.xml?part=1&amp;lang=en</loc></sitemap>
+    <sitemap><loc>https://example.com/s1.xml?part=1&amp;lang=en</loc></sitemap>
+    <sitemap><loc>https://example.com/s2.xml</loc></sitemap>
+</sitemapindex>`;
+
+            assert.deepEqual(IsValidSitemapXml.extractSitemapUrls(xml), {
+                type: 'sitemapindex',
+                urls: [
+                    'https://example.com/s1.xml?part=1&lang=en',
+                    'https://example.com/s2.xml'
+                ]
+            });
+        });
+
+        it('returns empty urls for <urlset> and unknown XML', () => {
+            assert.deepEqual(
+                IsValidSitemapXml.extractSitemapUrls('<urlset><url><loc>https://example.com/</loc></url></urlset>'),
+                { type: 'urlset', urls: [] }
+            );
+            assert.deepEqual(
+                IsValidSitemapXml.extractSitemapUrls('<html></html>'),
+                { type: 'unknown', urls: [] }
+            );
+        });
+    });
 });
 

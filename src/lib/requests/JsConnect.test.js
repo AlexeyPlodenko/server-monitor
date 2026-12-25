@@ -1,7 +1,9 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import https from 'node:https';
 import JsConnect from './JsConnect.js';
+import { createEphemeralSelfSignedCert } from '../../test-utils/ephemeralCert.js';
 
 describe('JsConnect', () => {
     let server;
@@ -79,5 +81,39 @@ describe('JsConnect', () => {
         await assert.rejects(async () => {
             await connector.load$();
         });
+    });
+
+    it('returns null from getTlsInfo$() for plain HTTP requests', async () => {
+        const connector = new JsConnect(`${baseUrl}/connect-test`);
+        assert.equal(await connector.getTlsInfo$(), null);
+    });
+
+    it('captures TLS metadata on HTTPS even though response stream is destroyed', async () => {
+        const { keyPem, certPem } = createEphemeralSelfSignedCert({
+            commonName: 'localhost',
+            dnsNames: ['localhost'],
+            ipAddresses: ['127.0.0.1']
+        });
+
+        const httpsServer = https.createServer({ key: keyPem, cert: certPem }, (req, res) => {
+            res.writeHead(204);
+            res.end();
+        });
+        await new Promise((resolve) => httpsServer.listen(0, '127.0.0.1', resolve));
+
+        try {
+            const port = httpsServer.address().port;
+            const connector = new JsConnect(`https://127.0.0.1:${port}/`, { ca: certPem });
+            assert.equal(await connector.getResponseStatusCode$(), 204);
+
+            const tlsInfo = await connector.getTlsInfo$();
+            assert.ok(tlsInfo);
+            assert.equal(tlsInfo.authorized, true);
+            assert.ok(tlsInfo.protocol && tlsInfo.protocol.startsWith('TLSv'));
+            assert.ok(tlsInfo.certificate);
+            assert.equal(tlsInfo.certificate.subject.CN, 'localhost');
+        } finally {
+            await new Promise((resolve) => httpsServer.close(resolve));
+        }
     });
 });

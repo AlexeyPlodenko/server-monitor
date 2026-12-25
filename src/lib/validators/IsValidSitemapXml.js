@@ -276,6 +276,46 @@ export default class IsValidSitemapXml extends IsValidXml {
     }
 
     /**
+     * Extracts unique absolute HTTP/HTTPS child sitemap URLs from <sitemap><loc>
+     * (for <sitemapindex>). Returns { type: 'urlset', urls: [] } for urlset documents
+     * and { type: 'unknown', urls: [] } for non-sitemap XML.
+     *
+     * @param {string} xmlText
+     * @returns {{ type: 'urlset'|'sitemapindex'|'unknown', urls: string[] }}
+     */
+    static extractSitemapUrls(xmlText) {
+        const root = IsValidSitemapXml.buildXmlTree(xmlText);
+        if (!root) {
+            return { type: 'unknown', urls: [] };
+        }
+
+        const rootName = root.name.toLowerCase();
+        if (rootName === 'urlset') {
+            return { type: 'urlset', urls: [] };
+        }
+        if (rootName !== 'sitemapindex') {
+            return { type: 'unknown', urls: [] };
+        }
+
+        const seen = new Set();
+        const urls = [];
+
+        for (const child of root.children) {
+            if (child.name.toLowerCase() !== 'sitemap') continue;
+            const locNode = child.children.find(c => c.name.toLowerCase() === 'loc');
+            if (!locNode || !locNode.text) continue;
+
+            const decoded = IsValidSitemapXml.decodeXmlEntities(locNode.text.trim());
+            if (!/^https?:\/\//i.test(decoded) || seen.has(decoded)) continue;
+
+            seen.add(decoded);
+            urls.push(decoded);
+        }
+
+        return { type: 'sitemapindex', urls };
+    }
+
+    /**
      * @returns {Promise<boolean>}
      */
     async isValid$() {

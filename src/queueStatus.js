@@ -109,6 +109,7 @@ async function readQueueStatusText$() {
 
     const db = new Database(defaultDbPath, { readonly: true, fileMustExist: true });
     try {
+        db.pragma('busy_timeout = 5000');
         const tables = db
             .prepare(`SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN ('queue_jobs', 'queue_items')`)
             .get();
