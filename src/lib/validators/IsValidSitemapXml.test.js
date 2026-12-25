@@ -7,7 +7,7 @@ describe('IsValidSitemapXml', () => {
         const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
     <url>
-        <loc>https://plevex.lv/lv</loc>
+        <loc>https://example.com/lv</loc>
         <priority>0.5</priority>
         <changefreq>daily</changefreq>
     </url>
@@ -25,7 +25,7 @@ describe('IsValidSitemapXml', () => {
         const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
     <sitemap>
-        <loc>https://plevex.lv/sitemap1.xml</loc>
+        <loc>https://example.com/sitemap1.xml</loc>
         <lastmod>2026-08-09</lastmod>
     </sitemap>
 </sitemapindex>`;

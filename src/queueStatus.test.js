@@ -11,7 +11,7 @@ describe('queueStatus', () => {
         const output = formatQueueStatus([
             {
                 id: 1,
-                testName: 'plevex.lv/sitemap.xml links',
+                testName: 'example.com/sitemap.xml links',
                 status: 'running',
                 totalCount: 100,
                 passedCount: 24,
@@ -26,7 +26,7 @@ describe('queueStatus', () => {
             }
         ]);
 
-        assert.match(output, /Job #1 \[running\] "plevex\.lv\/sitemap\.xml links" \(25\/100 \| 25%\)/);
+        assert.match(output, /Job #1 \[running\] "example\.com\/sitemap\.xml links" \(25\/100 \| 25%\)/);
         assert.match(output, /passed: 24 \| failed: 1 \| in_progress: 1 \| pending: 74 \| skipped: 0/);
         assert.match(output, /eta: ~3m 45s \(delay: 3000ms\)/);
         assert.match(output, /https:\/\/example\.com\/broken \(Expected HTTP 200, got 404\)/);

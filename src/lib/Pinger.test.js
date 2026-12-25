@@ -10,8 +10,8 @@ describe('Pinger', () => {
     describe('formatErrorMessage', () => {
         it('formats error message with test name, url, error message, and code', () => {
             const test = {
-                name: 'plevex.lv connects',
-                url: 'https://plevex.lv/ru/catalogue'
+                name: 'example.com connects',
+                url: 'https://example.com/catalogue'
             };
             const err = new Error('connect ECONNREFUSED 203.0.113.10:443');
             err.code = 'ECONNREFUSED';
@@ -19,7 +19,7 @@ describe('Pinger', () => {
             const formatted = Pinger.formatErrorMessage(test, err);
             assert.equal(
                 formatted,
-                'Test "plevex.lv connects" failed for the URL "https://plevex.lv/ru/catalogue". connect ECONNREFUSED 203.0.113.10:443 (code: ECONNREFUSED)'
+                'Test "example.com connects" failed for the URL "https://example.com/catalogue". connect ECONNREFUSED 203.0.113.10:443 (code: ECONNREFUSED)'
             );
         });
 

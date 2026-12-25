@@ -199,8 +199,6 @@ npm run queue:watch
 
 ## Production run (Alternative)
 
-See [docs/production-setup.md](docs/production-setup.md) for the full production setup and operations runbook.
-
 Use `pm2` NPM package to manage your application in the production environment.
 
 1. Install `Node.js` and `NPM` on your server
@@ -230,8 +228,6 @@ The application is configured with the following parameters in `ecosystem.config
     * `production`: Production environment (set with `--env production`)
 
 ### Automated Deployment (GitHub Actions -> GCP IAP Tunnel)
-
-See [docs/gcp-deployment.md](docs/gcp-deployment.md) for the exact GCP project, VM, firewall, IAM, and Workload Identity Federation parameters used in production.
 
 Pushes to `main` (and manual runs via `workflow_dispatch`) run [.github/workflows/deploy.yml](.github/workflows/deploy.yml) directly without re-running tests on GitHub (tests run locally in `.githooks/pre-push`). It authenticates to Google Cloud via **Workload Identity Federation** (OIDC), opens a **GCP IAP TCP tunnel** (keeping public port `22` closed), and deploys over native OpenSSH. Gitignored server files (`/config.js`, `/tests/*`, `/state/*`, `/logs/*`) remain untouched on the VM.
 
