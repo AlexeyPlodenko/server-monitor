@@ -221,6 +221,114 @@ The application is configured with the following parameters in `ecosystem.config
     * `development`: Default environment
     * `production`: Production environment (set with `--env production`)
 
+### Automated Deployment (GitHub Actions -> GCP IAP Tunnel)
+
+Pushes to `main` (and manual runs via `workflow_dispatch`) run [.github/workflows/deploy.yml](.github/workflows/deploy.yml), which reuses [.github/workflows/test.yml](.github/workflows/test.yml) and deploys after tests pass. It authenticates to Google Cloud via **Workload Identity Federation** (OIDC), opens a **GCP IAP TCP tunnel** (keeping public port `22` closed), and deploys over native OpenSSH. Gitignored server files (`/config.js`, `/tests/*`, `/state/*`, `/logs/*`) remain untouched on the VM.
+
+Configure these **GitHub repository secrets** (`Settings -> Secrets and variables -> Actions -> Secrets`):
+
+| Secret | Required | Description |
+|--------|----------|-------------|
+| `GCP_WORKLOAD_IDENTITY_PROVIDER` | Yes | Full resource name (`projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<POOL>/providers/<PROVIDER>`). |
+| `GCP_SERVICE_ACCOUNT` | Yes | Email of the GCP deploy service account (needs `roles/iap.tunnelResourceAccessor` and `roles/compute.viewer`). |
+| `DEPLOY_SSH_KEY` | Yes | Private OpenSSH key authorized in the VM user's `~/.ssh/authorized_keys`. |
+| `DEPLOY_SSH_KNOWN_HOSTS` | Yes | Host key entry using the instance name as alias: `<GCP_INSTANCE> ssh-ed25519 <PUBKEY>` (verified on the VM). |
+
+Configure these **GitHub repository variables** (`Settings -> Secrets and variables -> Actions -> Variables`):
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `GCP_PROJECT_ID` | Yes | - | GCP project ID hosting the VM. |
+| `GCP_ZONE` | Yes | - | Compute Engine zone of the VM (e.g. `us-central1-a`). |
+| `GCP_INSTANCE` | Yes | - | Compute Engine instance name (e.g. `<YOUR_INSTANCE>`). |
+| `DEPLOY_USER` | Yes | - | Linux SSH username on the VM (e.g. `<YOUR_SSH_USER>`). |
+| `DEPLOY_PORT` | No | `22` | SSH port on the VM. |
+| `DEPLOY_PATH` | No | `/server-monitor` | Absolute path to the cloned repository on the VM. |
+
+One-time GCP setup (run in Cloud Shell or local `gcloud`):
+
+```bash
+export PROJECT_ID="<YOUR_PROJECT_ID>"
+export PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
+export ZONE="<YOUR_ZONE>"
+export INSTANCE="<YOUR_INSTANCE>"
+export SSH_PORT="22"
+export REPO="AlexeyPlodenko/server-monitor"
+
+# 1. Enable required GCP APIs
+gcloud services enable \
+  iap.googleapis.com \
+  iamcredentials.googleapis.com \
+  sts.googleapis.com \
+  compute.googleapis.com \
+  --project="$PROJECT_ID"
+
+# 2. Allow SSH only from Google's IAP range (35.235.240.0/20) to tagged VM(s)
+gcloud compute firewall-rules create allow-ssh-from-iap \
+  --project="$PROJECT_ID" \
+  --direction=INGRESS \
+  --action=ALLOW \
+  --rules="tcp:${SSH_PORT}" \
+  --source-ranges=35.235.240.0/20 \
+  --target-tags=iap-ssh
+
+gcloud compute instances add-tags "$INSTANCE" \
+  --project="$PROJECT_ID" \
+  --zone="$ZONE" \
+  --tags=iap-ssh
+
+# 3. Create a minimal deploy service account
+gcloud iam service-accounts create github-deploy \
+  --project="$PROJECT_ID" \
+  --display-name="GitHub Actions IAP Deploy"
+
+SA_EMAIL="github-deploy@${PROJECT_ID}.iam.gserviceaccount.com"
+
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member="serviceAccount:${SA_EMAIL}" \
+  --role="roles/iap.tunnelResourceAccessor"
+
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member="serviceAccount:${SA_EMAIL}" \
+  --role="roles/compute.viewer"
+
+# 4. Configure Workload Identity Federation restricted to main branch
+gcloud iam workload-identity-pools create github-pool \
+  --project="$PROJECT_ID" \
+  --location="global" \
+  --display-name="GitHub Actions Pool"
+
+gcloud iam workload-identity-pools providers create-oidc github-provider \
+  --project="$PROJECT_ID" \
+  --location="global" \
+  --workload-identity-pool="github-pool" \
+  --display-name="GitHub Actions Provider" \
+  --issuer-uri="https://token.actions.githubusercontent.com" \
+  --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
+  --attribute-condition="assertion.repository == '${REPO}' && assertion.ref == 'refs/heads/main'"
+
+gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
+  --project="$PROJECT_ID" \
+  --role="roles/iam.workloadIdentityUser" \
+  --member="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github-pool/attribute.repository/${REPO}"
+
+# Print values for GitHub secrets
+echo "GCP_WORKLOAD_IDENTITY_PROVIDER=projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github-pool/providers/github-provider"
+echo "GCP_SERVICE_ACCOUNT=${SA_EMAIL}"
+```
+
+Then create a dedicated SSH deploy key and capture the VM's verified host key:
+
+```bash
+# On your workstation (do NOT commit these files)
+ssh-keygen -t ed25519 -C "github-actions-server-monitor" -f ~/.ssh/server_monitor_deploy -N ""
+
+# On the GCP VM: append server_monitor_deploy.pub to ~/.ssh/authorized_keys, then print the host key entry
+echo "$(hostname) $(cat /etc/ssh/ssh_host_ed25519_key.pub)"
+```
+
+Store the private key in `DEPLOY_SSH_KEY` and the host key line (replacing `$(hostname)` with `<GCP_INSTANCE>` if they differ) in `DEPLOY_SSH_KNOWN_HOSTS`.
+
 ## Roadmap
 
 See [docs/service-roadmap.md](docs/service-roadmap.md) for the phased plan to evolve `server-monitor` into a multi-tenant monitoring service.

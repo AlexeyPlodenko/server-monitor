@@ -1,0 +1,239 @@
+name: Deploy
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/test.yml
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Validate deployment configuration
+        env:
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_ZONE: ${{ vars.GCP_ZONE }}
+          GCP_INSTANCE: ${{ vars.GCP_INSTANCE }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -n "${GCP_WORKLOAD_IDENTITY_PROVIDER:-}" ] || missing+=("secret:GCP_WORKLOAD_IDENTITY_PROVIDER")
+          [ -n "${GCP_SERVICE_ACCOUNT:-}" ] || missing+=("secret:GCP_SERVICE_ACCOUNT")
+          [ -n "${DEPLOY_SSH_KEY:-}" ] || missing+=("secret:DEPLOY_SSH_KEY")
+          [ -n "${DEPLOY_SSH_KNOWN_HOSTS:-}" ] || missing+=("secret:DEPLOY_SSH_KNOWN_HOSTS")
+          [ -n "${GCP_PROJECT_ID:-}" ] || missing+=("var:GCP_PROJECT_ID")
+          [ -n "${GCP_ZONE:-}" ] || missing+=("var:GCP_ZONE")
+          [ -n "${GCP_INSTANCE:-}" ] || missing+=("var:GCP_INSTANCE")
+          [ -n "${DEPLOY_USER:-}" ] || missing+=("var:DEPLOY_USER")
+
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required GitHub Actions configuration: ${missing[*]}"
+            exit 1
+          fi
+
+          if ! [[ "$GCP_PROJECT_ID" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]; then
+            echo "::error::Invalid GCP_PROJECT_ID value."
+            exit 1
+          fi
+
+          if ! [[ "$GCP_ZONE" =~ ^[a-z]+-[a-z0-9]+-[a-z]$ ]]; then
+            echo "::error::Invalid GCP_ZONE value."
+            exit 1
+          fi
+
+          if ! [[ "$GCP_INSTANCE" =~ ^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+            echo "::error::Invalid GCP_INSTANCE value."
+            exit 1
+          fi
+
+          if [[ "$DEPLOY_USER" == -* ]] || ! [[ "$DEPLOY_USER" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+            echo "::error::Invalid DEPLOY_USER value."
+            exit 1
+          fi
+
+          port="${DEPLOY_PORT:-22}"
+          if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+            echo "::error::Invalid DEPLOY_PORT value: must be an integer between 1 and 65535."
+            exit 1
+          fi
+
+          deploy_path="${DEPLOY_PATH:-/server-monitor}"
+          if ! [[ "$deploy_path" =~ ^/[a-zA-Z0-9._/-]+$ ]] || [[ "$deploy_path" == *".."* ]]; then
+            echo "::error::Invalid DEPLOY_PATH value: must be a normalized absolute path without spaces, '..', or shell metacharacters."
+            exit 1
+          fi
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Deploy to GCP Ubuntu VM via IAP tunnel
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_ZONE: ${{ vars.GCP_ZONE }}
+          GCP_INSTANCE: ${{ vars.GCP_INSTANCE }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+        run: |
+          set -euo pipefail
+
+          port="${DEPLOY_PORT:-22}"
+          deploy_path="${DEPLOY_PATH:-/server-monitor}"
+          local_port=2222
+          ssh_dir="$HOME/.ssh"
+          key_file="$ssh_dir/deploy_key"
+          known_hosts_file="$ssh_dir/deploy_known_hosts"
+          tunnel_log="$(mktemp)"
+          tunnel_pid=""
+
+          mkdir -p "$ssh_dir"
+          chmod 700 "$ssh_dir"
+
+          cleanup() {
+            local exit_code=$?
+            if [ "$exit_code" -ne 0 ] && [ -s "$tunnel_log" ]; then
+              echo "::group::IAP tunnel log" >&2
+              cat "$tunnel_log" >&2
+              echo "::endgroup::" >&2
+            fi
+            if [ -n "$tunnel_pid" ] && kill -0 "$tunnel_pid" 2>/dev/null; then
+              kill "$tunnel_pid" 2>/dev/null || true
+              wait "$tunnel_pid" 2>/dev/null || true
+            fi
+            rm -f "$key_file" "$known_hosts_file" "$tunnel_log"
+          }
+          trap cleanup EXIT INT TERM
+
+          install -m 600 /dev/null "$key_file"
+          printf '%s\n' "${DEPLOY_SSH_KEY//$'\r'/}" > "$key_file"
+
+          install -m 644 /dev/null "$known_hosts_file"
+          printf '%s\n' "${DEPLOY_SSH_KNOWN_HOSTS//$'\r'/}" > "$known_hosts_file"
+
+          gcloud compute start-iap-tunnel "$GCP_INSTANCE" "$port" \
+            --project="$GCP_PROJECT_ID" \
+            --zone="$GCP_ZONE" \
+            --local-host-port="127.0.0.1:${local_port}" \
+            >"$tunnel_log" 2>&1 &
+          tunnel_pid=$!
+
+          tunnel_ready=0
+          for _ in $(seq 1 40); do
+            if ! kill -0 "$tunnel_pid" 2>/dev/null; then
+              echo "::error::IAP tunnel process exited unexpectedly." >&2
+              exit 1
+            fi
+            if grep -q "Listening on port \[${local_port}\]" "$tunnel_log"; then
+              tunnel_ready=1
+              break
+            fi
+            sleep 0.5
+          done
+
+          if [ "$tunnel_ready" -ne 1 ]; then
+            echo "::error::Timed out waiting for IAP tunnel on 127.0.0.1:${local_port}." >&2
+            exit 1
+          fi
+
+          printf -v remote_path '%q' "$deploy_path"
+
+          ssh \
+            -i "$key_file" \
+            -p "$local_port" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            -o HostKeyAlias="$GCP_INSTANCE" \
+            -o UserKnownHostsFile="$known_hosts_file" \
+            -o ConnectTimeout=15 \
+            -- "${DEPLOY_USER}@127.0.0.1" \
+            "bash -s -- ${remote_path}" <<'EOF'
+          set -euo pipefail
+
+          DEPLOY_PATH="$1"
+          export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
+          if [ -s "$HOME/.nvm/nvm.sh" ]; then
+            set +eu
+            # shellcheck disable=SC1091
+            source "$HOME/.nvm/nvm.sh"
+            set -euo pipefail
+          fi
+
+          for cmd in git node npm pm2; do
+            if ! command -v "$cmd" >/dev/null 2>&1; then
+              echo "ERROR: Required command '$cmd' not found in PATH." >&2
+              exit 1
+            fi
+          done
+
+          cd "$DEPLOY_PATH"
+          prev_rev="$(git rev-parse HEAD)"
+
+          git fetch origin main
+          git checkout main
+          git pull --ff-only origin main
+
+          new_rev="$(git rev-parse HEAD)"
+          deps_changed=0
+          if [ ! -d node_modules ] || ! git diff --quiet "$prev_rev" "$new_rev" -- package.json package-lock.json; then
+            deps_changed=1
+          fi
+
+          if [ "$deps_changed" -eq 1 ]; then
+            if pm2 describe server-monitor-pinger >/dev/null 2>&1; then
+              pm2 stop server-monitor-pinger
+            fi
+            npm ci --omit=dev
+          fi
+
+          # Recreate process so updated ecosystem.config.cjs options always apply
+          if pm2 describe server-monitor-pinger >/dev/null 2>&1; then
+            pm2 delete server-monitor-pinger
+          fi
+          pm2 start ecosystem.config.cjs --env production
+          pm2 save
+
+          sleep 10
+          node -e '
+            const { execSync } = require("node:child_process");
+            const raw = execSync("pm2 jlist", { encoding: "utf8" });
+            const start = raw.indexOf("[");
+            const list = JSON.parse(start >= 0 ? raw.slice(start) : raw);
+            const proc = list.find(item => item.name === "server-monitor-pinger");
+            if (!proc || !proc.pm2_env || proc.pm2_env.status !== "online") {
+              console.error("ERROR: server-monitor-pinger is not online after deploy.");
+              process.exit(1);
+            }
+            console.log("Deployed server-monitor-pinger successfully (status: online, pid:", proc.pid + ").");
+          '
+          EOF
